@@ -22,12 +22,14 @@ import json
 import os
 import re
 import sys
+import time
 
 import config
 import ytcommon
 
 STATE = os.path.join(os.path.dirname(__file__), "..", "state")
 TRANSCRIPTS = os.path.join(STATE, "transcripts")
+PACE_SECONDS = int(os.environ.get("DIGEST_PACE", "15"))
 
 
 def select_shows(only: list[str] | None) -> list[dict]:
@@ -86,6 +88,8 @@ def run(only=None, window=None):
         show_episodes = []
         skip_show = False
         for e in in_window:
+            if not first:
+                time.sleep(PACE_SECONDS)  # be gentle between videos
             res = ytcommon.download_captions(e["id"], TRANSCRIPTS)
             if first and res["status"] == "live":
                 cov["skipped"] = "live stream, skipped"

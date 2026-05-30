@@ -98,47 +98,63 @@ def fetch_feed(source: str, ident: str) -> list[dict]:
 
 _BLOCK_RE = re.compile(r"Sign in to confirm|HTTP Error 429|Too Many Requests")
 _LIVE_RE = re.compile(r"live event will begin|This live event|premieres in|is live now")
+_NONE_RE = re.compile(r"has no subtitles|has no automatic captions")
+
+# The "working" player client rotates under throttling: ios is best when the
+# IP is healthy (full lang set, no n-sig challenge), but gets bot-blocked when
+# hot; web_embedded / tv often pass the gate in that state. We try several and
+# accept the first that actually yields a VTT. `mweb` is excluded on purpose:
+# it silently drops captions without a PO token (false negatives).
+CLIENTS = ["ios", "web_embedded", "tv", "tv_embedded", "web"]
 
 
 def download_captions(video_id: str, out_dir: str, langs="en,en-orig,pl",
-                      attempts=4, base_delay=8) -> dict:
-    """Download auto+manual captions for one video via the ios client.
+                      rounds=3, base_delay=20) -> dict:
+    """Download auto+manual captions, rotating player clients.
 
-    Returns {"status": "ok"|"live"|"blocked"|"error", "duration": int|None,
-             "title": str|None, "files": {lang: path}}.
+    For each round we try every client until one writes a VTT. If every client
+    is bot-blocked we back off (growing) and start another round. Returns
+    {"status": "ok"|"live"|"blocked"|"error", "duration", "title", "files"}.
     """
     os.makedirs(out_dir, exist_ok=True)
     url = f"https://www.youtube.com/watch?v={video_id}"
-    cmd = [
-        "yt-dlp",
-        "--extractor-args", "youtube:player_client=ios",
-        "--write-auto-subs", "--write-subs",
-        "--sub-langs", langs,
-        "--sub-format", "vtt",
-        "--skip-download",
-        "--print", "%(duration)s\t%(title)s",
-        "-o", os.path.join(out_dir, "%(id)s.%(ext)s"),
-        url,
-    ]
     last = ""
-    for i in range(attempts):
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        out = proc.stdout + "\n" + proc.stderr
-        last = out
-        if _LIVE_RE.search(out):
-            return {"status": "live", "duration": None, "title": None, "files": {}}
-        files = _collect_vtts(out_dir, video_id)
-        if files:
-            duration, title = _parse_print(proc.stdout)
-            return {"status": "ok", "duration": duration, "title": title, "files": files}
-        if _BLOCK_RE.search(out):
-            time.sleep(base_delay * (2 ** i))
-            continue
-        # No captions and no block -> genuinely none (or hard error).
-        if re.search(r"has no subtitles|has no automatic captions", out):
-            duration, title = _parse_print(proc.stdout)
-            return {"status": "ok", "duration": duration, "title": title, "files": {}}
-        time.sleep(base_delay)
+    for r in range(rounds):
+        all_blocked = True
+        for client in CLIENTS:
+            cmd = [
+                "yt-dlp",
+                "--extractor-args", f"youtube:player_client={client}",
+                "--write-auto-subs", "--write-subs",
+                "--sub-langs", langs,
+                "--sub-format", "vtt",
+                "--skip-download",
+                "--print", "%(duration)s\t%(title)s",
+                "-o", os.path.join(out_dir, "%(id)s.%(ext)s"),
+                url,
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            out = proc.stdout + "\n" + proc.stderr
+            last = out
+            if _LIVE_RE.search(out):
+                return {"status": "live", "duration": None, "title": None, "files": {}}
+            files = _collect_vtts(out_dir, video_id)
+            if files:
+                duration, title = _parse_print(proc.stdout)
+                return {"status": "ok", "duration": duration, "title": title, "files": files}
+            if _BLOCK_RE.search(out):
+                time.sleep(3)
+                continue  # try next client
+            # Gate passed but no captions written. If yt-dlp explicitly says
+            # there are none, trust it (genuine no-captions).
+            if _NONE_RE.search(out):
+                all_blocked = False
+                duration, title = _parse_print(proc.stdout)
+                return {"status": "ok", "duration": duration, "title": title, "files": {}}
+            all_blocked = False  # some other transient issue; try next client
+            time.sleep(3)
+        if all_blocked and r < rounds - 1:
+            time.sleep(base_delay * (2 ** r))
     status = "blocked" if _BLOCK_RE.search(last) else "error"
     return {"status": status, "duration": None, "title": None, "files": {}}
 
