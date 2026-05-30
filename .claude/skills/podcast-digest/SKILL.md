@@ -6,19 +6,8 @@ description: Build and send Przemek's weekly podcast digest. Use when running th
 # Podcast Weekly Digest
 
 Produce a single email digest of podcast episodes published in the **last 7
-days** across the channels in `digest/config.py`, sorted by relevance, and send
-it via Resend. Runs unattended in a weekly Routine.
-
-## Calibration gate (controls TEST vs FULL)
-
-- If the file **`digest/CALIBRATED` is ABSENT → run in TEST MODE**: process only
-  the 3 calibration shows, build the digest, and **print it in the session for
-  review — DO NOT send any email**. End by stating the relevance scores and
-  asking whether they feel too generous/harsh.
-- If **`digest/CALIBRATED` exists → run the FULL pipeline** for all shows and
-  **send** the email.
-- Never create `digest/CALIBRATED` yourself — a human commits it once the rubric
-  is approved. This keeps early scheduled runs safe (review-only) until then.
+days** across **all** the channels in `digest/config.py`, sorted by relevance,
+and send it via Resend. Runs unattended in a weekly Routine and sends every run.
 
 ## Steps
 
@@ -28,8 +17,7 @@ it via Resend. Runs unattended in a weekly Routine.
      (the certifi/TLS fix runs automatically in `ytcommon.ensure_environment`).
 
 2. **Fetch & transcribe** (deterministic helper)
-   - TEST: `python digest/fetch.py --test`
-   - FULL: `python digest/fetch.py`
+   - `python digest/fetch.py`  (all configured shows)
    - Writes `state/episodes.json`, `state/coverage.json`, and
      `state/transcripts/<id>.txt`. Caption download rotates player clients
      (ios → web_embedded → tv → …; never mweb) with 429 backoff. Shows whose
@@ -59,12 +47,10 @@ it via Resend. Runs unattended in a weekly Routine.
      ("no new episode" / "live stream, skipped" / "captions unavailable");
      mark the two best-effort title/playlist shows.
 
-6. **Deliver**
-   - TEST MODE: print the assembled digest in the session. **Do not send.**
-   - FULL MODE: `python digest/send.py --subject "Przemek Zając's Podcast Weekly
-     Digest — {date range}" --html body.html` (uses MAIL_FROM/MAIL_TO env).
+6. **Deliver** — `python digest/send.py --subject "Przemek Zając's Podcast
+   Weekly Digest — {date range}" --html body.html` (uses MAIL_FROM/MAIL_TO env).
 
-7. **Cleanup (FULL, only after a successful send):** delete
+7. **Cleanup (only after a successful send):** delete
    `podcast_digest_working.md`, `state/transcripts/*`, and any `*.vtt`.
 
 See `digest/ROUTINE.md` for the longer rationale.

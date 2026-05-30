@@ -12,8 +12,7 @@ runs in the cloud environment where `RESEND_API_KEY`, `MAIL_FROM`, and
    - The TLS/certifi fix is applied automatically by `ytcommon.ensure_environment()`.
 
 2. **Fetch & transcribe** (deterministic)
-   - Run `python digest/fetch.py` (full run) — or `--test` for the 3-show
-     calibration run.
+   - Run `python digest/fetch.py` — processes all configured shows.
    - This selects episodes published in the last 7 days, downloads `en,pl`
      captions via the **ios** player client (with 429 backoff), cleans them to
      plain text, and writes `state/episodes.json`, `state/coverage.json`, and
@@ -56,7 +55,5 @@ runs in the cloud environment where `RESEND_API_KEY`, `MAIL_FROM`, and
 6. **Cleanup (only after a successful send)**
    - Delete `podcast_digest_working.md`, `state/transcripts/*`, and any `*.vtt`.
 
-## First run = TEST MODE
-Process only Invest Like the Best, Lenny's Podcast, Bankless. Build the partial
-digest, show it, **send nothing**, and ask whether the relevance scores feel too
-generous or too harsh; tune `config.RUBRIC` before the full run.
+The run sends the digest every time. `digest/fetch.py --test` (3 shows, build
+only) remains available for manual debugging but is not used by the Routine.
