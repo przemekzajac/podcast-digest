@@ -1,1 +1,10 @@
+# runtime state — transcripts & working files are ephemeral and deleted after send
+state/
+podcast_digest_working.md
+*.vtt
+
+# verification-run scratch
 .verify/
+
+__pycache__/
+*.pyc
