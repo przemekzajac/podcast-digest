@@ -15,6 +15,7 @@ Lessons baked in from the verification run:
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -100,20 +101,29 @@ _BLOCK_RE = re.compile(r"Sign in to confirm|HTTP Error 429|Too Many Requests")
 _LIVE_RE = re.compile(r"live event will begin|This live event|premieres in|is live now")
 _NONE_RE = re.compile(r"has no subtitles|has no automatic captions")
 
-# The "working" player client rotates under throttling: ios is best when the
-# IP is healthy (full lang set, no n-sig challenge), but gets bot-blocked when
-# hot; web_embedded / tv often pass the gate in that state. We try several and
-# accept the first that actually yields a VTT. `mweb` is excluded on purpose:
-# it silently drops captions without a PO token (false negatives).
-CLIENTS = ["ios", "web_embedded", "tv", "tv_embedded", "web"]
+# Caption strategy (relearned after YouTube tightened PO-token requirements):
+# - Do NOT force `ios`/`web` player clients: their caption formats now require
+#   a GVS/Subtitles PO token and are skipped, and the `vtt` tracks come back as
+#   m3u8 fragments that 403 after the first fragment. Letting yt-dlp pick its
+#   default client set (android_vr / tv) makes it solve the JS challenge via the
+#   deno + yt-dlp-ejs runtime and hand back a single, complete caption file.
+# - Use the `json3` sub-format: one request, no fragmentation, no per-fragment
+#   PO token. `vtt` for the same track is served over m3u8 and fails.
+# - Do NOT combine `--print` with the caption download: `--print` implies
+#   `--simulate`, so subtitles are silently never written. Metadata (duration)
+#   is derived from the json3 timings instead; the title comes from the RSS feed.
+# A short client-rotation fallback stays for the case where the default client
+# is bot-blocked; `mweb` is excluded (drops captions without a PO token).
+CLIENTS = [None, "tv", "web_embedded"]
 
 
 def download_captions(video_id: str, out_dir: str, langs="en,en-orig,pl",
                       rounds=3, base_delay=20) -> dict:
-    """Download auto+manual captions, rotating player clients.
+    """Download auto+manual captions as json3, rotating player clients.
 
-    For each round we try every client until one writes a VTT. If every client
-    is bot-blocked we back off (growing) and start another round. Returns
+    For each round we try the default client first, then a couple of fallbacks,
+    until one writes a caption file. If every attempt is bot-blocked we back off
+    (growing) and start another round. Returns
     {"status": "ok"|"live"|"blocked"|"error", "duration", "title", "files"}.
     """
     os.makedirs(out_dir, exist_ok=True)
@@ -122,14 +132,14 @@ def download_captions(video_id: str, out_dir: str, langs="en,en-orig,pl",
     for r in range(rounds):
         all_blocked = True
         for client in CLIENTS:
-            cmd = [
-                "yt-dlp",
-                "--extractor-args", f"youtube:player_client={client}",
+            cmd = ["yt-dlp"]
+            if client:
+                cmd += ["--extractor-args", f"youtube:player_client={client}"]
+            cmd += [
                 "--write-auto-subs", "--write-subs",
                 "--sub-langs", langs,
-                "--sub-format", "vtt",
+                "--sub-format", "json3",
                 "--skip-download",
-                "--print", "%(duration)s\t%(title)s",
                 "-o", os.path.join(out_dir, "%(id)s.%(ext)s"),
                 url,
             ]
@@ -138,19 +148,17 @@ def download_captions(video_id: str, out_dir: str, langs="en,en-orig,pl",
             last = out
             if _LIVE_RE.search(out):
                 return {"status": "live", "duration": None, "title": None, "files": {}}
-            files = _collect_vtts(out_dir, video_id)
+            files = _collect_subs(out_dir, video_id)
             if files:
-                duration, title = _parse_print(proc.stdout)
-                return {"status": "ok", "duration": duration, "title": title, "files": files}
+                duration = _duration_from_json3(files)
+                return {"status": "ok", "duration": duration, "title": None, "files": files}
             if _BLOCK_RE.search(out):
                 time.sleep(3)
                 continue  # try next client
             # Gate passed but no captions written. If yt-dlp explicitly says
             # there are none, trust it (genuine no-captions).
             if _NONE_RE.search(out):
-                all_blocked = False
-                duration, title = _parse_print(proc.stdout)
-                return {"status": "ok", "duration": duration, "title": title, "files": {}}
+                return {"status": "ok", "duration": None, "title": None, "files": {}}
             all_blocked = False  # some other transient issue; try next client
             time.sleep(3)
         if all_blocked and r < rounds - 1:
@@ -159,25 +167,33 @@ def download_captions(video_id: str, out_dir: str, langs="en,en-orig,pl",
     return {"status": status, "duration": None, "title": None, "files": {}}
 
 
-def _parse_print(stdout: str):
-    for line in stdout.splitlines():
-        if "\t" in line:
-            dur, _, title = line.partition("\t")
-            try:
-                return int(float(dur)), title.strip()
-            except ValueError:
-                return None, title.strip()
-    return None, None
-
-
-def _collect_vtts(out_dir: str, video_id: str) -> dict:
+def _collect_subs(out_dir: str, video_id: str) -> dict:
+    """Map lang -> path for every json3 caption file yt-dlp wrote for a video."""
     files = {}
+    suffix = ".json3"
     for fn in os.listdir(out_dir):
-        if fn.startswith(video_id + ".") and fn.endswith(".vtt"):
-            # <id>.<lang>.vtt
-            lang = fn[len(video_id) + 1:-4]
+        if fn.startswith(video_id + ".") and fn.endswith(suffix):
+            # <id>.<lang>.json3
+            lang = fn[len(video_id) + 1:-len(suffix)]
             files[lang] = os.path.join(out_dir, fn)
     return files
+
+
+def _duration_from_json3(files: dict) -> int | None:
+    """Approximate the video duration (seconds) from a json3 caption's timings."""
+    for path in files.values():
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:
+            continue
+        end = 0
+        for ev in data.get("events", []):
+            if ev.get("segs"):
+                end = max(end, ev.get("tStartMs", 0) + ev.get("dDurationMs", 0))
+        if end:
+            return round(end / 1000)
+    return None
 
 
 def pick_transcript(files: dict) -> tuple[str | None, str | None]:
@@ -242,7 +258,45 @@ def vtt_to_text(path: str) -> str:
     return "\n".join(deduped)
 
 
+def json3_to_text(path: str) -> str:
+    """Convert a YouTube json3 caption track to clean prose.
+
+    json3 auto-captions emit one event per caption line, each with word-level
+    `segs`. We join the segs per event, drop empty/whitespace events, and
+    collapse the roll-up duplication auto-captions produce (an event often
+    repeats the tail of the previous one).
+    """
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        data = json.load(fh)
+    lines: list[str] = []
+    for ev in data.get("events", []):
+        segs = ev.get("segs") or []
+        text = "".join(s.get("utf8", "") for s in segs)
+        text = re.sub(r"\s+", " ", text).strip()
+        if not text:
+            continue
+        if lines and lines[-1] == text:
+            continue
+        lines.append(text)
+    # Second pass: merge lines fully contained in their neighbour (roll-up).
+    deduped: list[str] = []
+    for line in lines:
+        if deduped and (line in deduped[-1] or deduped[-1] in line):
+            if len(line) > len(deduped[-1]):
+                deduped[-1] = line
+            continue
+        deduped.append(line)
+    return "\n".join(deduped)
+
+
+def caption_to_text(path: str) -> str:
+    """Dispatch to the right cleaner based on the caption file extension."""
+    if path.endswith(".json3"):
+        return json3_to_text(path)
+    return vtt_to_text(path)
+
+
 if __name__ == "__main__":
     ensure_environment()
     if len(sys.argv) > 1:
-        print(vtt_to_text(sys.argv[1]))
+        print(caption_to_text(sys.argv[1]))

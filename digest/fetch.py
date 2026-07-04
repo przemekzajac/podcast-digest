@@ -59,7 +59,7 @@ def run(only=None, window=None):
         source = "playlist" if show.get("playlist_id") else show["source"]
         ident = show.get("playlist_id") or show["id"]
         cov = {"show": name, "handle": show.get("handle"),
-               "new": 0, "summarized": 0, "skipped": None,
+               "new": 0, "summarized": 0, "shorts": 0, "skipped": None,
                "best_effort": show.get("best_effort", False)}
         try:
             entries = ytcommon.fetch_feed(source, ident)
@@ -105,10 +105,20 @@ def run(only=None, window=None):
                 continue
             if res["status"] == "live":
                 continue  # a non-newest live item; just skip it
-            lang, vtt = ytcommon.pick_transcript(res["files"])
+            dur = res.get("duration")
+            if dur is not None and dur < config.MIN_DURATION_SECONDS:
+                cov["shorts"] += 1
+                for f in res["files"].values():  # drop the caption files
+                    try:
+                        os.remove(f)
+                    except OSError:
+                        pass
+                print(f"[{name}] {e['id']} short ({dur}s) -> skipped")
+                continue
+            lang, sub = ytcommon.pick_transcript(res["files"])
             transcript_path = None
-            if vtt:
-                text = ytcommon.vtt_to_text(vtt)
+            if sub:
+                text = ytcommon.caption_to_text(sub)
                 transcript_path = os.path.join(TRANSCRIPTS, f"{e['id']}.txt")
                 with open(transcript_path, "w", encoding="utf-8") as fh:
                     fh.write(text)

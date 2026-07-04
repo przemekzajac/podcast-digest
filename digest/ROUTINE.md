@@ -13,12 +13,19 @@ runs in the cloud environment where `RESEND_API_KEY`, `MAIL_FROM`, and
 
 2. **Fetch & transcribe** (deterministic)
    - Run `python digest/fetch.py` — processes all configured shows.
-   - This selects episodes published in the last 7 days, downloads `en,pl`
-     captions via the **ios** player client (with 429 backoff), cleans them to
-     plain text, and writes `state/episodes.json`, `state/coverage.json`, and
-     `state/transcripts/<id>.txt`.
-   - Skip rule: a show whose newest in-window item is a live/upcoming stream is
-     skipped entirely and flagged. Shows with no in-window episode are noted.
+   - This selects episodes published in the last 7 days, downloads `en,en-orig,pl`
+     captions in the **json3** format via yt-dlp's **default** player client
+     (which solves the JS challenge with deno + yt-dlp-ejs; with 429 backoff and
+     a tv/web_embedded fallback), cleans them to plain text, and writes
+     `state/episodes.json`, `state/coverage.json`, and `state/transcripts/<id>.txt`.
+   - Caption gotchas baked in (YouTube tightened PO-token rules): do not force
+     `ios`/`web` clients or the `vtt` format (formats get skipped / m3u8 403s),
+     and never pass `--print` alongside the caption download (it implies
+     `--simulate` and silently writes nothing). Duration comes from the json3
+     timings.
+   - Skip rules: a show whose newest in-window item is a live/upcoming stream is
+     skipped entirely and flagged; videos shorter than `MIN_DURATION_SECONDS`
+     (Shorts / teaser clips) are dropped. Shows with no in-window episode are noted.
 
 3. **Summarize & score** (Claude, one transcript at a time)
    - For each episode in `state/episodes.json` with a transcript, read the
@@ -46,14 +53,15 @@ runs in the cloud environment where `RESEND_API_KEY`, `MAIL_FROM`, and
          not grouped by show. Header line per episode:
          `**{title}** — *{show}* · {duration} · {date} · Relevance: {n}/10`.
        - **Footer coverage table:** one row per show — # new · # summarized ·
-         skipped reason ("no new episode" / "live stream, skipped" /
-         "captions unavailable"); mark the two best-effort title/playlist
-         shows.
+         # shorts dropped · skipped reason ("no new episode" / "live stream,
+         skipped" / "captions unavailable"); mark the two best-effort
+         title/playlist shows.
    - Send via `python digest/send.py --subject "Przemek Zając's Podcast Weekly
      Digest — {date range}" --html body.html`.
 
 6. **Cleanup (only after a successful send)**
-   - Delete `podcast_digest_working.md`, `state/transcripts/*`, and any `*.vtt`.
+   - Delete `podcast_digest_working.md`, `state/transcripts/*`, and any
+     `*.vtt` / `*.json3`.
 
 The run sends the digest every time. `digest/fetch.py --test` (3 shows, build
 only) remains available for manual debugging but is not used by the Routine.
