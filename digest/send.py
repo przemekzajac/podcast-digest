@@ -32,7 +32,10 @@ def send(subject: str, html: str, text: str | None = None,
         "https://api.resend.com/emails",
         data=json.dumps(payload).encode(),
         headers={"Authorization": f"Bearer {key}",
-                 "Content-Type": "application/json"},
+                 "Content-Type": "application/json",
+                 # Some egress proxies reject the default "Python-urllib/x.y"
+                 # agent with a 403; send a normal UA so the request tunnels.
+                 "User-Agent": "podcast-digest/1.0"},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=30) as resp:

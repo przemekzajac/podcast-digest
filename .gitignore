@@ -8,3 +8,7 @@ podcast_digest_working.md
 
 __pycache__/
 *.pyc
+
+# per-run digest artifacts
+body.html
+*.json3
