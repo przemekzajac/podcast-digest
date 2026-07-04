@@ -19,9 +19,15 @@ and send it via Resend. Runs unattended in a weekly Routine and sends every run.
 2. **Fetch & transcribe** (deterministic helper)
    - `python digest/fetch.py`  (all configured shows)
    - Writes `state/episodes.json`, `state/coverage.json`, and
-     `state/transcripts/<id>.txt`. Caption download rotates player clients
-     (ios → web_embedded → tv → …; never mweb) with 429 backoff. Shows whose
-     newest in-window item is a live/upcoming stream are skipped and flagged.
+     `state/transcripts/<id>.txt`. Captions are fetched as **json3** via yt-dlp's
+     **default** client (which solves the JS challenge through deno + yt-dlp-ejs);
+     do NOT force `ios`/`web` clients or `vtt` — those now need PO tokens and fail
+     (formats skipped / m3u8 403), and never combine `--print` with the caption
+     download (it implies `--simulate`, so nothing is written). A short
+     client-rotation fallback (tv, web_embedded) covers bot-blocking, with 429
+     backoff; `mweb` is excluded. Shows whose newest in-window item is a
+     live/upcoming stream are skipped and flagged; sub-`MIN_DURATION_SECONDS`
+     Shorts/teaser clips are dropped.
 
 3. **Summarize & score** — for each episode in `state/episodes.json` that has a
    transcript, read the transcript file and produce, **from the full transcript
@@ -43,14 +49,14 @@ and send it via Resend. Runs unattended in a weekly Routine and sends every run.
    - **Body:** every episode across all shows, **sorted by relevance** (not
      grouped by show). Header per episode:
      `**{title}** — *{show}* · {duration} · {date} · Relevance: {n}/10`.
-   - **Footer coverage table:** per show — # new · # summarized · skipped reason
-     ("no new episode" / "live stream, skipped" / "captions unavailable");
-     mark the two best-effort title/playlist shows.
+   - **Footer coverage table:** per show — # new · # summarized · # shorts
+     dropped · skipped reason ("no new episode" / "live stream, skipped" /
+     "captions unavailable"); mark the two best-effort title/playlist shows.
 
 6. **Deliver** — `python digest/send.py --subject "Przemek Zając's Podcast
    Weekly Digest — {date range}" --html body.html` (uses MAIL_FROM/MAIL_TO env).
 
 7. **Cleanup (only after a successful send):** delete
-   `podcast_digest_working.md`, `state/transcripts/*`, and any `*.vtt`.
+   `podcast_digest_working.md`, `state/transcripts/*`, and any `*.vtt` / `*.json3`.
 
 See `digest/ROUTINE.md` for the longer rationale.

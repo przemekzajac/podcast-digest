@@ -9,6 +9,12 @@ back to title-filtering the parent channel's feed.
 # Episode selection window: include episodes published in the last N days.
 WINDOW_DAYS = 7
 
+# Minimum episode duration (seconds). YouTube channel feeds interleave short
+# teaser clips / Shorts (≤ ~80s) with real episodes; these carry no digest
+# signal and only clutter the email. Anything below this is treated as a Short
+# and skipped. 180s sits in the natural gap between clip and episode lengths.
+MIN_DURATION_SECONDS = 180
+
 # Recipient / sender come from the environment (Resend secrets already
 # provisioned in the Routine environment).
 MAIL_TO_ENV = "MAIL_TO"
